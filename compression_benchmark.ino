@@ -1,52 +1,14 @@
-#include <Arduino.h>
-#include <math.h>
-#include <WiFi.h>
+#ifndef DECODERS_H
+#define DECODERS_H
 
-uint16_t samples[1024];
+#include "raw.h"
+#include "delta_rle.h"
+#include "delta_bitpack.h"
+#include "drb.h"
+
 uint16_t original[1024];
 uint16_t reconstructed[1024];
-uint16_t rawOutput[1024];
-int rawBits = 0;
-int rleBits = 0;
-uint8_t rleOutput[3072];
-int rlePos = 0;
-
-void setup() {
-  WiFi.mode(WIFI_OFF);
-  btStop();
-  setCpuFrequencyMhz(240);
-  Serial.begin(115200);
-  delay(2000);
-}
-
-void generateConstant() {
-  for (int i = 0; i < 1024; i++) {
-    samples[i] = 32768;
-  }
-}
-
-void generateEventDriven() {
-  for (int i = 0; i < 1024; i++) {
-    if (i % 128 == 0) {
-      samples[i] = 49152;
-    } else {
-      samples[i] = 32768;
-    }
-  }
-}
-
-void generateRandom(int trialNumber) {
-  randomSeed(42 + trialNumber - 1);
-  for (int i = 0; i < 1024; i++) {
-    samples[i] = random(0, 65536);
-  }
-}
-
-void generatePeriodic() {
-  for (int i = 0; i < 1024; i++) {
-    samples[i] = 32768 + (int16_t)(8192 * sin(2 * PI * i / 128.0));
-  }
-}
+int readPos = 0;
 
 void saveOriginal() {
   for (int i = 0; i < 1024; i++) {
@@ -54,23 +16,13 @@ void saveOriginal() {
   }
 }
 
-void deltaZigzag() {
-  uint16_t transformed[1024];
-  transformed[0] = samples[0];
-  for (int i = 1; i < 1024; i++) {
-    int16_t error = (int16_t)samples[i] - (int16_t)samples[i - 1];
-    transformed[i] = (uint16_t)((error << 1) ^ (error >> 15));
-  }
+bool verifyMatch() {
   for (int i = 0; i < 1024; i++) {
-    samples[i] = transformed[i];
+    if (reconstructed[i] != original[i]) {
+      return false;
+    }
   }
-}
-
-void encodeRaw() {
-  for (int i = 0; i < 1024; i++) {
-    rawOutput[i] = samples[i];
-  }
-  rawBits = 1024 * 16;
+  return true;
 }
 
 void decodeRaw() {
@@ -79,97 +31,92 @@ void decodeRaw() {
   }
 }
 
-bool verifyRaw() {
-  for (int i = 0; i < 1024; i++) {
-    if (reconstructed[i] != original[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-void encodeDeltaRLE() {
-  rlePos = 0;
-  rleBits = 0;
-  deltaZigzag();
-  uint16_t currentValue = samples[0];
-  uint8_t currentCount = 1;
-  for (int i = 1; i < 1024; i++) {
-    if (samples[i] == currentValue) {
-      if (currentCount == 255) {
-        rleOutput[rlePos++] = highByte(currentValue);
-        rleOutput[rlePos++] = lowByte(currentValue);
-        rleOutput[rlePos++] = currentCount;
-        rleBits += 24;
-        currentCount = 0;
-      }
-      currentCount++;
-    } else {
-      rleOutput[rlePos++] = highByte(currentValue);
-      rleOutput[rlePos++] = lowByte(currentValue);
-      rleOutput[rlePos++] = currentCount;
-      rleBits += 24;
-      currentValue = samples[i];
-      currentCount = 1;
-    }
-  }
-  rleOutput[rlePos++] = highByte(currentValue);
-  rleOutput[rlePos++] = lowByte(currentValue);
-  rleOutput[rlePos++] = currentCount;
-  rleBits += 24;
-}
-
-void decodeDeltaRLE() {
+void decodeDeltaRLE(int bytes) {
   uint16_t deltas[1024];
   int deltaPos = 0;
-
-  // Step 1: reconstruct delta stream from RLE output
-  for (int i = 0; i < rlePos; i += 3) {
+  for (int i = 0; i < bytes; i += 3) {
     uint16_t value = ((uint16_t)rleOutput[i] << 8) | rleOutput[i + 1];
     uint8_t count = rleOutput[i + 2];
     for (int j = 0; j < count; j++) {
       deltas[deltaPos++] = value;
     }
   }
-
-  // Step 2: reverse zigzag on each delta
   int16_t signedDeltas[1024];
   for (int i = 0; i < 1024; i++) {
     uint16_t z = deltas[i];
     signedDeltas[i] = (int16_t)((z >> 1) ^ -(z & 1));
   }
-
-  // Step 3: reconstruct original samples
-  reconstructed[0] = (uint16_t)deltas[0];
+  reconstructed[0] = deltas[0];
   for (int i = 1; i < 1024; i++) {
     reconstructed[i] = (uint16_t)((int16_t)reconstructed[i - 1] + signedDeltas[i]);
   }
 }
 
-bool verifyDeltaRLE() {
-  for (int i = 0; i < 1024; i++) {
-    if (reconstructed[i] != original[i]) {
-      return false;
+uint16_t readBits(int count) {
+  uint16_t value = 0;
+  for (int k = 0; k < count; k++) {
+    int shift = 7 - (readPos & 7);
+    int bit = (packOutput[readPos >> 3] >> shift) & 1;
+    value = (value << 1) | bit;
+    readPos++;
+  }
+  return value;
+}
+
+void decodeDeltaBitpack() {
+  uint16_t deltas[1024];
+  readPos = 0;
+  for (int block = 0; block < 16; block++) {
+    int b = readBits(5);
+    for (int i = 0; i < 64; i++) {
+      deltas[block * 64 + i] = readBits(b);
     }
   }
-  return true;
-}
-for (int t = 1; t <= 10; t++) {
-  generateSignal(s, t);
-  // encode, verify, measure, print
+  reconstructed[0] = deltas[0];
+  for (int i = 1; i < 1024; i++) {
+    int16_t signedDelta = (int16_t)((deltas[i] >> 1) ^ -(deltas[i] & 1));
+    reconstructed[i] = (uint16_t)((int16_t)reconstructed[i - 1] + signedDelta);
+  }
 }
 
-void loop() {
-  generatePeriodic();
-  saveOriginal();
-  encodeRaw();
-  decodeRaw();
-  Serial.println(verifyRaw() ? "Raw PASS" : "Raw FAIL");
+int drbReadPos = 0;
 
-  generatePeriodic();
-  saveOriginal();
-  encodeDeltaRLE();
-  decodeDeltaRLE();
-  Serial.println(verifyDeltaRLE() ? "DeltaRLE PASS" : "DeltaRLE FAIL");
-  while(true);
+uint16_t drbReadBits(int count) {
+  uint16_t value = 0;
+  for (int k = 0; k < count; k++) {
+    int shift = 7 - (drbReadPos & 7);
+    int bit = (drbOutput[drbReadPos >> 3] >> shift) & 1;
+    value = (value << 1) | bit;
+    drbReadPos++;
+  }
+  return value;
 }
+
+void decodeDRB() {
+  uint16_t deltas[1024];
+  drbReadPos = 0;
+  int pos = 0;
+  while (pos < 1024) {
+    int tag = drbReadBits(1);
+    if (tag == 1) {
+      uint16_t value = drbReadBits(16);
+      int count = drbReadBits(8);
+      for (int j = 0; j < count; j++) {
+        deltas[pos++] = value;
+      }
+    } else {
+      int n = drbReadBits(6) + 1;
+      int b = drbReadBits(5);
+      for (int j = 0; j < n; j++) {
+        deltas[pos++] = drbReadBits(b);
+      }
+    }
+  }
+  reconstructed[0] = deltas[0];
+  for (int i = 1; i < 1024; i++) {
+    int16_t signedDelta = (int16_t)((deltas[i] >> 1) ^ -(deltas[i] & 1));
+    reconstructed[i] = (uint16_t)((int16_t)reconstructed[i - 1] + signedDelta);
+  }
+}
+
+#endif

@@ -1,7 +1,5 @@
 #include "decoders.h"
 
-const bool RUN_SEED_TEST = true;
-
 const char* algNames[] = {"Raw", "Delta-RLE", "Delta-Bitpack", "DRB"};
 const char* sigNames[] = {"Constant", "Event-Driven", "Random", "Periodic"};
 
@@ -71,28 +69,6 @@ void runOne(int alg, int sig, int trial, bool record) {
 }
 
 void loop() {
-  if (RUN_SEED_TEST) {
-    generateRandom(1);
-    Serial.print("trial 1: ");
-    Serial.print(samples[0]);
-    Serial.print(" ");
-    Serial.println(samples[1]);
-
-    generateRandom(1);
-    Serial.print("trial 1 again: ");
-    Serial.print(samples[0]);
-    Serial.print(" ");
-    Serial.println(samples[1]);
-
-    generateRandom(2);
-    Serial.print("trial 2: ");
-    Serial.print(samples[0]);
-    Serial.print(" ");
-    Serial.println(samples[1]);
-
-    while (true);
-  }
-
   for (int sig = 0; sig < 4; sig++) {
     for (int alg = 0; alg < 4; alg++) {
       runOne(alg, sig, 0, false);
